@@ -21,6 +21,10 @@ object SchnorrSpec extends ZIOSpecDefault {
   private val genInvertibleChallengeDelta: Gen[Any, BigInt] =
     Gen.bigInt(BigInt(1), order - 1).filter(_.gcd(order) == 1)
 
+  private val genFullOrderSecret: Gen[Any, BigInt] =
+    Gen.bigInt(BigInt(1), order - 1)
+      .filter(_.gcd(order) == 1)
+
   override def spec: Spec[TestEnvironment, Any] =
     suite("Schnorr Sigma protocol over toy curve")(
       test("public key is X = xG") {
@@ -85,8 +89,8 @@ object SchnorrSpec extends ZIOSpecDefault {
         }
       },
 
-      test("wrong challenge fails") {
-        check(genScalar, genScalar, genScalar, genNonZeroScalar) { (x, r, c, delta) =>
+      test("wrong challenge fails for full-order public keys") {
+        check(genFullOrderSecret, genScalar, genScalar, genNonZeroScalar) { (x, r, c, delta) =>
           val secretKey = Schnorr.SecretKey(x)
           val publicKey = Schnorr.publicKey(params, secretKey)
           val proof = Schnorr.prove(
@@ -103,8 +107,44 @@ object SchnorrSpec extends ZIOSpecDefault {
             )
 
           assertTrue(
+            GroupUtil.orderOf(publicKey.point) == order,
             !Schnorr.verify(params, publicKey, tampered)
           )
+        }
+      },
+
+      test("challenge tampering can be invisible for a low-order public key") {
+        val witness =
+          (for {
+            x     <- BigInt(1) until order
+            delta <- BigInt(1) until order
+            if (x * delta).mod(order) == 0
+          } yield (x, delta)).headOption
+
+        witness match {
+          // A prime order admits no such non-zero witness.
+          case None => assertTrue(order.isProbablePrime(80))
+          case Some((x, delta)) =>
+            val secretKey = Schnorr.SecretKey(x)
+            val publicKey = Schnorr.publicKey(params, secretKey)
+            val proof = Schnorr.prove(
+                params = params,
+                secretKey = secretKey,
+                nonce = Schnorr.Nonce(1),
+                challenge = Schnorr.Challenge(1)
+              )
+
+            val tampered = proof.copy(
+                challenge = Schnorr.Challenge(
+                  (proof.challenge.value + delta).mod(order)
+                )
+              )
+
+            assertTrue(
+              GroupUtil.orderOf(publicKey.point) < order,
+              ScalarMult.multiply(delta, publicKey.point) == Point.Infinity,
+              Schnorr.verify(params, publicKey, tampered)
+            )
         }
       },
 
